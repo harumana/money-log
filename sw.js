@@ -1,5 +1,5 @@
 /* MONEY LOG service worker — app shell cache (stale-while-revalidate) */
-const CACHE = 'money-log-v1';
+const CACHE = 'money-log-v2';
 const SHELL = [
   './',
   './index.html',
@@ -9,7 +9,7 @@ const SHELL = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
-  './icons/favicon.svg',
+  './icons/favicon.png',
 ];
 
 self.addEventListener('install', (e) => {
