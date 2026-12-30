@@ -1,6 +1,6 @@
 {
-  "name": "MONEY LOG",
-  "short_name": "MONEY LOG",
+  "name": "FIN LOG",
+  "short_name": "FIN LOG",
   "description": "달력 가계부",
   "lang": "ko",
   "start_url": "./",

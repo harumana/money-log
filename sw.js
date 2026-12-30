@@ -1,5 +1,5 @@
-/* MONEY LOG service worker — app shell cache (stale-while-revalidate) */
-const CACHE = 'money-log-v3';
+/* FIN LOG service worker — app shell cache (stale-while-revalidate) */
+const CACHE = 'money-log-v4';
 const SHELL = [
   './',
   './index.html',

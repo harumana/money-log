@@ -1,4 +1,4 @@
-# MONEY LOG
+# FIN LOG
 
 달력형 가계부 PWA — **https://harumana.github.io/money-log/**
 

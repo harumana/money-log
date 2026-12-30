@@ -1,4 +1,4 @@
-/* MONEY LOG — calendar ledger PWA */
+/* FIN LOG — calendar ledger PWA */
 (function () {
   'use strict';
 
@@ -6,7 +6,7 @@
    * constants
    * ------------------------------------------------------------------ */
   const DEFAULT_API = 'https://money-log.hrmnt8687.workers.dev';
-  const METHODS = ['현대카드', '체크/계좌', '현금'];
+  const DEFAULT_METHODS = ['현대카드', '하나카드', '우리은행', '네이버페이', '카카오페이', '토스페이', '체크/계좌', '현금'];
   const CATS = {
     expense: ['식비', '카페·간식', '교통', '쇼핑', '생활', '문화·여가', '의료·건강', '덕질', '경조사', '주거·고정비', '구독', '기타'],
     income: ['급여', '부수입', '이체', '기타'],
@@ -65,6 +65,7 @@
     tx: [],
     fixed: [],
     lastMethod: '현대카드',
+    methods: [],
   };
   let sheetOpen = false;
   let onboardOpen = false;
@@ -123,6 +124,95 @@
   function persistLocal() { ls.set('tx', S.tx); ls.set('fixed', S.fixed); }
   function cacheSet() { if (!DEMO) ls.set('cache', { tx: S.tx, fixed: S.fixed, t: Date.now() }); }
   function saveSettings() { if (!DEMO) ls.set('settings', { api: S.api, token: S.token }); }
+
+  /* ------------------------------------------------------------------ *
+   * payment methods (localStorage: money-log:methods)
+   * ------------------------------------------------------------------ */
+  function cleanMethod(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, 16); }
+  function loadMethods() {
+    const v = ls.get('methods', null);
+    if (!Array.isArray(v)) return DEFAULT_METHODS.slice();
+    const out = [];
+    for (const x of v) { const n = cleanMethod(x); if (n && !out.includes(n)) out.push(n); }
+    return out.length ? out : DEFAULT_METHODS.slice();
+  }
+  function saveMethods() { ls.set('methods', S.methods); }
+  function allMethodNames() {
+    const out = S.methods.slice();
+    const used = new Map();
+    for (const t of S.tx) if (t.method) used.set(t.method, (used.get(t.method) || 0) + 1);
+    [...used.entries()].sort((a, b) => b[1] - a[1]).forEach(([m]) => { if (!out.includes(m)) out.push(m); });
+    return out;
+  }
+  function defaultMethod() {
+    if (S.methods.includes(S.lastMethod)) return S.lastMethod;
+    if (S.methods.includes('현대카드')) return '현대카드';
+    return S.methods[0] || '현금';
+  }
+  function addMethod(raw) {
+    const n = cleanMethod(raw);
+    if (!n) return { ok: false, reason: 'empty' };
+    if (S.methods.includes(n)) return { ok: true, name: n, existed: true };
+    S.methods.push(n);
+    saveMethods();
+    return { ok: true, name: n, existed: false };
+  }
+  function removeMethod(name) {
+    const i = S.methods.indexOf(name);
+    if (i < 0) return false;
+    S.methods.splice(i, 1);
+    saveMethods();
+    return true;
+  }
+  function restoreDefaultMethods() {
+    const added = DEFAULT_METHODS.filter((m) => !S.methods.includes(m));
+    const customs = S.methods.filter((m) => !DEFAULT_METHODS.includes(m));
+    S.methods = DEFAULT_METHODS.concat(customs);
+    saveMethods();
+    return added;
+  }
+  function methodChipsHtml(selected) {
+    const list = S.methods.slice();
+    if (selected && !list.includes(selected)) list.push(selected);
+    return list.map((m) => `<button type="button" class="chip${selected === m ? ' on' : ''}" data-v="${esc(m)}">${esc(m)}</button>`).join('')
+      + `<button type="button" class="chip add" data-method-add="1" aria-label="결제수단 추가">${ic('plus', 13)} 추가</button>`;
+  }
+  // chip picker + inline "+ 추가" composer inside add/edit sheets
+  function bindMethodPicker(el, st, onChange) {
+    const comp = document.createElement('div');
+    comp.className = 'method-add-row';
+    comp.hidden = true;
+    comp.innerHTML = `<input type="text" class="method-add-input" placeholder="새 결제수단 이름" maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="method-add-ok">추가</button>`;
+    el.insertAdjacentElement('afterend', comp);
+    const inp = comp.querySelector('input');
+    function render() { el.innerHTML = methodChipsHtml(st.method); }
+    function closeComposer() { comp.hidden = true; }
+    function commit() {
+      const r = addMethod(inp.value);
+      if (!r.ok) { showToast('결제수단 이름을 입력해 주세요'); inp.focus(); return; }
+      st.method = r.name;
+      render();
+      closeComposer();
+      if (onChange) onChange(r.name);
+      if (r.existed) showToast('이미 있는 결제수단이에요');
+    }
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-method-add]')) {
+        if (comp.hidden) { comp.hidden = false; inp.value = ''; setTimeout(() => inp.focus(), 20); }
+        else closeComposer();
+        return;
+      }
+      const b = e.target.closest('button[data-v]');
+      if (!b) return;
+      st.method = b.dataset.v;
+      el.querySelectorAll('button[data-v]').forEach((x) => x.classList.toggle('on', x === b));
+      if (onChange) onChange(st.method);
+    });
+    comp.addEventListener('click', (e) => { if (e.target.closest('.method-add-ok')) commit(); });
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } });
+    render();
+    return { render, openComposer: () => { comp.hidden = false; inp.value = ''; setTimeout(() => inp.focus(), 20); } };
+  }
 
   /* ------------------------------------------------------------------ *
    * ledger calculations
@@ -389,10 +479,13 @@
 
     view.innerHTML = `<div class="page">
       <div class="top">
-        <div class="month">
-          <button class="nav" data-act="cal-prev" aria-label="이전 달">${ic('left', 17)}</button>
-          <span>${y}년 ${m}월</span>
-          <button class="nav" data-act="cal-next" aria-label="다음 달">${ic('right', 17)}</button>
+        <div class="headcol">
+          <span class="brand">FIN LOG</span>
+          <div class="month">
+            <button class="nav" data-act="cal-prev" aria-label="이전 달">${ic('left', 17)}</button>
+            <span>${y}년 ${m}월</span>
+            <button class="nav" data-act="cal-next" aria-label="다음 달">${ic('right', 17)}</button>
+          </div>
         </div>
         <button class="add" data-act="open-add" aria-label="추가">${ic('plus', 20)}</button>
       </div>
@@ -425,7 +518,7 @@
     if (t.type === 'transfer') parts.push(t.isCardBill ? '카드대금' : '이체');
     else if (t.category) parts.push(t.category);
     if (t.isCancel && t.category !== '취소·환불') parts.push('취소');
-    if (t.method) parts.push(t.method);
+    if (t.method) parts.push(t.cardName ? `${t.method} · ${t.cardName}` : t.method);
     if (t.installmentMonths > 1) parts.push(`할부 ${t.installmentMonths}개월`);
     if (t.tags && t.tags.length) parts.push(t.tags.map((x) => '#' + x).join(' '));
     if (t.currency && t.currency !== 'KRW') parts.push(t.currency);
@@ -505,7 +598,9 @@
     const row = (label, chips) => `<div class="chips filter-row"><span class="flabel">${label}</span>${chips}</div>`;
     const chip = (act, val, cur, text) => `<button class="chip${cur === val ? ' on' : ''}" data-act="${act}" data-v="${esc(val)}">${esc(text)}</button>`;
     let html = '';
-    html += row('결제', chip('f-method', 'all', h.method, '전체') + METHODS.map((m) => chip('f-method', m, h.method, m)).join(''));
+    const mlist = allMethodNames();
+    if (h.method !== 'all' && !mlist.includes(h.method)) h.method = 'all';
+    html += row('결제', chip('f-method', 'all', h.method, '전체') + mlist.map((m) => chip('f-method', m, h.method, m)).join(''));
     html += row('유형', chip('f-type', 'all', h.type, '전체') + [['expense', '지출'], ['income', '수입'], ['transfer', '이체']].map(([v, t]) => chip('f-type', v, h.type, t)).join(''));
     if (pool.cats.length) {
       html += row('분류', chip('f-cat', 'all', h.cat, '전체') + pool.cats.slice(0, 14).map((c) => chip('f-cat', c, h.cat, c)).join(''));
@@ -518,7 +613,7 @@
   function renderHistory() {
     view.innerHTML = `<div class="page">
       <div class="top">
-        <div class="title">내역</div>
+        <div class="headcol"><span class="brand">FIN LOG</span><div class="title">내역</div></div>
         <div class="top-actions">
           <button class="icon-btn" data-act="open-settings" aria-label="설정">${ic('sliders', 19)}</button>
           <button class="add" data-act="open-add" aria-label="추가">${ic('plus', 20)}</button>
@@ -584,7 +679,7 @@
 
     view.innerHTML = `<div class="page">
       <div class="top">
-        <div class="title">통계</div>
+        <div class="headcol"><span class="brand">FIN LOG</span><div class="title">통계</div></div>
         <div class="top-actions"><button class="add" data-act="open-add" aria-label="추가">${ic('plus', 20)}</button></div>
       </div>
       <div class="stats-wrap">
@@ -639,7 +734,7 @@
 
     let html = `<div class="page">
       <div class="top">
-        <div class="title">고정비</div>
+        <div class="headcol"><span class="brand">FIN LOG</span><div class="title">고정비</div></div>
         <div class="top-actions"><button class="add" data-act="open-add" aria-label="고정비 추가">${ic('plus', 20)}</button></div>
       </div>`;
 
@@ -766,11 +861,11 @@
     const d = existing ? { ...existing } : {
       type: 'expense', amount: null, merchant: '', category: '', memo: '',
       date: opts.date || ymd(today().y, today().m, today().d), time: null,
-      method: S.lastMethod || '현대카드', tags: [], installmentMonths: 0,
+      method: defaultMethod(), tags: [], installmentMonths: 0,
     };
     const st = {
       type: d.type || 'expense',
-      method: d.method || '현대카드',
+      method: d.method || defaultMethod(),
       inst: d.installmentMonths || 0,
       tags: [...(d.tags || [])],
       original: editing ? { ...existing } : null,
@@ -799,10 +894,8 @@
         <div id="tx-cat-chips" class="chips wrap"></div>
       </div>
       <div class="field">
-        <label>결제수단</label>
-        <div class="seg full" id="tx-method" style="grid-template-columns:repeat(3,1fr)">
-          ${METHODS.map((m) => `<button type="button" data-v="${m}" class="${st.method === m ? 'on' : ''}">${m}</button>`).join('')}
-        </div>
+        <label class="with-note"><span>결제수단</span>${d.cardName ? `<span class="lbl-note" id="tx-card-name">${esc(d.method || '')} · ${esc(d.cardName)}</span>` : ''}</label>
+        <div class="chips wrap method-chips" id="tx-method"></div>
       </div>
       <div class="field" id="tx-inst-box" style="${st.type === 'expense' ? '' : 'display:none'}">
         <label>할부</label>
@@ -839,6 +932,10 @@
     const suggEl = q('tx-sugg');
     const catChips = q('tx-cat-chips');
     const instBox = q('tx-inst-box');
+    const methodPicker = bindMethodPicker(q('tx-method'), st, (m) => {
+      const note = q('tx-card-name');
+      if (note) note.style.display = (st.original && m === (st.original.method || '')) ? '' : 'none';
+    });
 
     function renderCatChips() {
       const cur = (catEl.value || '').trim();
@@ -870,7 +967,7 @@
       const incl = idx.filter((x) => !x[0].toLowerCase().startsWith(qv) && x[0].toLowerCase().includes(qv));
       const list = starts.concat(incl).slice(0, 6);
       if (!list.length) { suggEl.classList.remove('on'); suggEl.innerHTML = ''; return; }
-      suggEl.innerHTML = list.map(([n, t]) => `<button type="button" class="sugg-item" data-m="${esc(n)}"><span class="sn">${esc(n)}</span><span class="sm">${esc([t.category, t.method].filter(Boolean).join(' · '))}</span></button>`).join('');
+      suggEl.innerHTML = list.map(([n, t]) => `<button type="button" class="sugg-item" data-m="${esc(n)}"><span class="sn">${esc(n)}</span><span class="sm">${esc([t.category, t.method ? (t.cardName ? t.method + ' · ' + t.cardName : t.method) : ''].filter(Boolean).join(' · '))}</span></button>`).join('');
       suggEl.classList.add('on');
     }
     function syncTypeUi() {
@@ -878,7 +975,7 @@
       instBox.style.display = st.type === 'expense' ? '' : 'none';
     }
     function syncMethodUi() {
-      document.querySelectorAll('#tx-method button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.method));
+      methodPicker.render();
     }
 
     // amount
@@ -922,12 +1019,7 @@
       renderCatChips();
     });
     // method
-    q('tx-method').addEventListener('click', (e) => {
-      const b = e.target.closest('button[data-v]');
-      if (!b) return;
-      st.method = b.dataset.v;
-      syncMethodUi();
-    });
+    // (chip selection and "+ 추가" are handled by bindMethodPicker)
     // installment
     q('tx-inst').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-v]');
@@ -978,6 +1070,7 @@
         source: editing ? (st.original.source || 'manual') : 'manual',
       };
       if (!editing) payload.id = genId('tx');
+      if (payload.cardName && editing && st.original && payload.method !== st.original.method) delete payload.cardName;
       try {
         if (editing) await updateTxRecord(payload, st.original.date);
         else await addTxRecord(payload);
@@ -1025,7 +1118,8 @@
     const editing = !!id;
     const f = editing ? S.fixed.find((x) => x.id === id) : null;
     const d = f || { kind: 'fixed', name: '', amount: null, day: today().d, category: '', method: '체크/계좌', memo: '', autoApply: true };
-    const st = { kind: d.kind || 'fixed', method: d.method || '체크/계좌', auto: d.autoApply !== false, original: editing ? { ...f } : null };
+    const defFxMethod = (d.method || (S.methods.includes('체크/계좌') ? '체크/계좌' : defaultMethod()));
+    const st = { kind: d.kind || 'fixed', method: defFxMethod, auto: d.autoApply !== false, original: editing ? { ...f } : null };
 
     const html = `
       <div class="seg full" id="fx-kind" style="grid-template-columns:1fr 1fr">
@@ -1053,9 +1147,7 @@
       </div>
       <div class="field">
         <label>결제수단</label>
-        <div class="seg full" id="fx-method" style="grid-template-columns:repeat(3,1fr)">
-          ${METHODS.map((m) => `<button type="button" data-v="${m}" class="${st.method === m ? 'on' : ''}">${m}</button>`).join('')}
-        </div>
+        <div class="chips wrap method-chips" id="fx-method"></div>
       </div>
       <div class="field">
         <label>메모</label>
@@ -1085,12 +1177,7 @@
           st.kind = b.dataset.v;
           document.querySelectorAll('#fx-kind button').forEach((x) => x.classList.toggle('on', x === b));
         });
-        q('fx-method').addEventListener('click', (e) => {
-          const b = e.target.closest('button[data-v]');
-          if (!b) return;
-          st.method = b.dataset.v;
-          document.querySelectorAll('#fx-method button').forEach((x) => x.classList.toggle('on', x === b));
-        });
+        bindMethodPicker(q('fx-method'), st);
         q('fx-auto').onclick = () => { st.auto = !st.auto; q('fx-auto').classList.toggle('on', st.auto); };
 
         q('fx-save').onclick = async () => {
@@ -1162,6 +1249,7 @@
       <div class="kv" style="margin-top:12px"><span class="k">상태</span><span class="v ${S.remote ? 'ok' : ''}">${status}</span></div>
       <button class="btn-primary" data-act="settings-connect" type="button">연결하기</button>
       ${S.remote ? `<button class="btn-ghost" data-act="settings-disconnect" type="button">연결 해제</button>` : ''}
+      ${onboardOpen ? '' : methodManageHtml()}
       ${onboardOpen ? '' : `
       <div class="sec-head" style="padding:22px 2px 8px"><span class="sec-title">데이터</span></div>
       <div class="inline-actions" style="margin-top:0">
@@ -1174,7 +1262,59 @@
       </div>`}
       ${onboardOpen ? `<button class="btn-soft" data-act="onboard-skip" type="button">이 기기에만 쓰기</button>` : ''}
     `;
-    openSheet({ title: onboardOpen ? 'MONEY LOG 연결' : '설정', body });
+    openSheet({
+      title: onboardOpen ? 'FIN LOG 연결' : '설정', body,
+      onOpen: () => { if (!onboardOpen) bindMethodManage(); },
+    });
+  }
+
+  function methodManageHtml() {
+    const rows = S.methods.map((m) => `
+      <div class="mng-row">
+        <span class="mng-name">${esc(m)}</span>
+        <button type="button" class="mng-del" data-m-del="${esc(m)}" aria-label="${esc(m)} 삭제">${ic('x', 13)}</button>
+      </div>`).join('');
+    return `<div id="method-manage">
+      <div class="sec-head" style="padding:22px 2px 8px"><span class="sec-title">결제수단 관리</span><span class="sec-meta">${S.methods.length}개</span></div>
+      <div class="mng-list">${rows || `<div class="empty" style="padding:16px">등록된 결제수단이 없어요</div>`}</div>
+      <div class="method-add-row">
+        <input type="text" class="method-add-input" id="set-method-input" placeholder="새 결제수단 (예: 신한카드)" maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button type="button" class="method-add-ok" id="set-method-add">추가</button>
+      </div>
+      <button class="btn-soft" id="set-method-restore" type="button" style="margin-top:10px">기본값 복원</button>
+    </div>`;
+  }
+  function bindMethodManage() {
+    const box = document.getElementById('method-manage');
+    if (!box) return;
+    const redraw = () => {
+      box.outerHTML = methodManageHtml();
+      bindMethodManage();
+      render();
+    };
+    const inp = document.getElementById('set-method-input');
+    const commit = () => {
+      const r = addMethod(inp.value);
+      if (!r.ok) { showToast('결제수단 이름을 입력해 주세요'); inp.focus(); return; }
+      redraw();
+      showToast(r.existed ? '이미 있는 결제수단이에요' : `'${r.name}' 추가했어요`);
+    };
+    box.addEventListener('click', (e) => {
+      const del = e.target.closest('[data-m-del]');
+      if (del) {
+        removeMethod(del.dataset.mDel);
+        redraw();
+        showToast('결제수단을 뺐어요');
+        return;
+      }
+      if (e.target.closest('#set-method-add')) commit();
+      else if (e.target.closest('#set-method-restore')) {
+        const added = restoreDefaultMethods();
+        redraw();
+        showToast(added.length ? '기본 결제수단을 되살렸어요' : '이미 기본값이에요');
+      }
+    });
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } });
   }
 
   async function connectSettings() {
@@ -1418,11 +1558,11 @@
 
   function exportJson() {
     const t = today();
-    const payload = { app: 'MONEY LOG', version: 1, exportedAt: new Date().toISOString(), transactions: S.tx, fixed: S.fixed };
+    const payload = { app: 'FIN LOG', version: 1, exportedAt: new Date().toISOString(), transactions: S.tx, fixed: S.fixed, methods: S.methods };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `money-log-backup-${ymd(t.y, t.m, t.d)}.json`;
+    a.download = `fin-log-backup-${ymd(t.y, t.m, t.d)}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1450,11 +1590,15 @@
         fresh.push(it);
       }
       const newFixed = fixedIn.filter((f) => f && f.id && !S.fixed.some((x) => x.id === f.id));
-      if (!fresh.length && !newFixed.length) { showToast('새로 가져올 내역이 없어요'); return; }
+      const methodsIn = (!Array.isArray(data) && Array.isArray(data.methods)) ? data.methods : [];
+      const freshMethods = methodsIn.map(cleanMethod).filter((m) => m && !S.methods.includes(m));
+      if (!fresh.length && !newFixed.length && !freshMethods.length) { showToast('새로 가져올 내역이 없어요'); return; }
       const prevFixed = [...S.fixed];
+      const prevMethods = S.methods.slice();
       const body = `
         <div class="kv"><span class="k">내역</span><span class="v">${fresh.length}건</span></div>
         <div class="kv"><span class="k">고정비</span><span class="v">${newFixed.length}개</span></div>
+        ${freshMethods.length ? `<div class="kv"><span class="k">결제수단</span><span class="v">${freshMethods.length}개</span></div>` : ''}
         <button class="btn-primary" id="json-confirm" type="button">가져오기</button>
         <button class="btn-soft" data-act="close-sheet" type="button">취소</button>
       `;
@@ -1467,6 +1611,7 @@
               let r = { added: 0, ids: [] };
               if (fresh.length) r = await bulkAddRecords(fresh);
               if (newFixed.length) await saveFixedList([...S.fixed, ...newFixed]);
+              for (const m of freshMethods) addMethod(m);
               closeSheet();
               render();
               const ids = (r && r.ids) ? r.ids : fresh.map((x) => ({ id: x.id, date: x.date }));
@@ -1475,6 +1620,7 @@
                 try {
                   if (ids.length) await bulkDeleteRecords(ids);
                   if (newFixed.length) await saveFixedList(prevFixed);
+                  if (freshMethods.length) { S.methods = prevMethods; saveMethods(); }
                   render(); showToast('가져오기를 되돌렸어요');
                 } catch (e) { showToast('되돌리지 못했어요'); }
               }, 10000);
@@ -1657,7 +1803,7 @@
     dtx('29', '2026-12-27', '08:40', 'expense', '현대카드', '스타벅스', 6500, '카페·간식'),
     dtx('30', '2026-12-28', '14:20', 'expense', '현대카드', '스타벅스', 12500, '취소·환불', { isCancel: true }),
     dtx('31', '2026-12-29', '16:10', 'expense', '현대카드', '다이소', 18000, '생활'),
-    dtx('32', '2026-12-30', '09:12', 'expense', '현대카드', '스타벅스', 5600, '카페·간식'),
+    dtx('32', '2026-12-30', '09:12', 'expense', '현대카드', '스타벅스', 5600, '카페·간식', { cardName: '대한항공060' }),
     dtx('33', '2026-12-30', '12:34', 'expense', '체크/계좌', '김밥천국', 8500, '식비'),
     dtx('34', '2026-11-27', '13:00', 'expense', '현대카드', '이마트', 42000, '생활'),
     dtx('35', '2026-11-25', '10:00', 'income', '체크/계좌', '(주)레진엔터', 2500000, '급여'),
@@ -1676,6 +1822,7 @@
     const t = today();
     S.cal = { y: t.y, m: t.m };
     S.stats = { mode: 'month', y: t.y, m: t.m };
+    S.methods = loadMethods();
 
     if (DEMO) {
       S.tx = DEMO_TX;
