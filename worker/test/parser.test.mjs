@@ -115,6 +115,102 @@ test('hyundai: 시간/금액/가맹점이 다르면 dedupeKey 다름', () => {
   assert.notEqual(a.tx.dedupeKey, c.tx.dedupeKey);
 });
 
+test('hyundai: 실제 문자 형식 — 현대 대한항공060 승인 (누적 공백 없음)', () => {
+  const sms = '[Web발신]\n현대 대한항공060 승인\n이*주\n4,990원 일시불\n12/30 22:51\nNHNKCP\n누적224,735원';
+  const r = parseSms(sms, { receivedAt: '2026-12-30T22:55:00+09:00' });
+  assert.equal(r.source, 'hyundai');
+  assert.equal(r.ignored, false);
+  const t = r.tx;
+  assert.equal(t.type, 'expense');
+  assert.equal(t.isCancel, false);
+  assert.equal(t.amount, 4990);
+  assert.equal(t.currency, 'KRW');
+  assert.equal(t.merchant, 'NHNKCP');
+  assert.equal(t.date, '2026-12-30');
+  assert.equal(t.time, '22:51');
+  assert.equal(t.method, '현대카드');
+  assert.equal(t.cardName, '대한항공060');
+  assert.equal(t.installmentMonths, 0);
+  assert.equal(t.memo, '');
+});
+
+test('hyundai: 카드명 — 현대 M 승인', () => {
+  const sms = '[Web발신]\n현대 M 승인\n이*주\n12,500원 일시불\n12/30 22:01\n스타벅스\n누적125,000원';
+  const r = parseSms(sms, { receivedAt: REF });
+  assert.equal(r.ignored, false);
+  assert.equal(r.tx.cardName, 'M');
+  assert.equal(r.tx.amount, 12500);
+  assert.equal(r.tx.merchant, '스타벅스');
+  assert.equal(r.tx.date, '2026-12-30');
+  assert.equal(r.tx.time, '22:01');
+  assert.equal(r.tx.method, '현대카드');
+});
+
+test('hyundai: 카드명 — 현대카드 제로 취소', () => {
+  const sms = '[Web발신]\n현대카드 제로 취소\n이*주\n12,500원 일시불\n12/30 22:05\n스타벅스\n누적125,000원';
+  const r = parseSms(sms, { receivedAt: REF });
+  assert.equal(r.ignored, false);
+  assert.equal(r.tx.cardName, '제로');
+  assert.equal(r.tx.isCancel, true);
+  assert.equal(r.tx.category, '취소·환불');
+  assert.equal(r.tx.amount, 12500);
+  assert.equal(r.tx.merchant, '스타벅스');
+});
+
+test('hyundai: 카드명 — 현대카드M 해외승인 (붙여쓴 카드명)', () => {
+  const sms = '[Web발신]\n현대카드M 해외승인\n이*주\n10.00USD 일시불\n12/30 22:01\nAMAZON\n누적12,345원';
+  const r = parseSms(sms, { receivedAt: REF });
+  assert.equal(r.ignored, false);
+  assert.equal(r.tx.cardName, 'M');
+  assert.equal(r.tx.currency, 'USD');
+  assert.equal(r.tx.originalCurrency, 'USD');
+  assert.equal(r.tx.originalAmount, 10);
+  assert.equal(r.tx.amount, 10);
+  assert.equal(r.tx.merchant, 'AMAZON');
+});
+
+test('hyundai: 카드명 — 현대 네이버 승인 3개월 할부', () => {
+  const sms = '[Web발신]\n현대 네이버 승인\n이*주\n300,000원 3개월\n12/30 22:10\n네이버쇼핑\n누적425,000원';
+  const r = parseSms(sms, { receivedAt: REF });
+  assert.equal(r.ignored, false);
+  assert.equal(r.tx.cardName, '네이버');
+  assert.equal(r.tx.amount, 300000);
+  assert.equal(r.tx.installmentMonths, 3);
+  assert.equal(r.tx.merchant, '네이버쇼핑');
+  assert.equal(r.tx.time, '22:10');
+});
+
+test('hyundai: 기존 현대카드 무태그 형식 유지', () => {
+  const r = parseSms('현대카드 승인 이*주 12,500원 일시불 12/30 22:01 스타벅스', { receivedAt: REF });
+  assert.equal(r.source, 'hyundai');
+  assert.equal(r.ignored, false);
+  assert.equal(r.tx.amount, 12500);
+  assert.equal(r.tx.merchant, '스타벅스');
+  assert.equal(r.tx.cardName, null);
+  assert.equal(r.tx.method, '현대카드');
+});
+
+test('hyundai: 새 형식 안내/인증 문자 무시', () => {
+  const r1 = parseSms('[현대카드] 이*주님, 문자메시지(으)로 카드이용알림서비스가 변경 되었습니다', { receivedAt: REF });
+  const r2 = parseSms('[Web발신]\n현대 대한항공060 인증번호\n123456', { receivedAt: REF });
+  const r3 = parseSms('[Web발신]\n현대 M 인증번호 [123456]', { receivedAt: REF });
+  assert.equal(r1.ignored, true);
+  assert.equal(r2.ignored, true);
+  assert.equal(r3.ignored, true);
+  assert.equal(r1.source, 'hyundai');
+  assert.equal(r2.source, 'hyundai');
+  assert.equal(r3.source, 'hyundai');
+});
+
+test('hyundai: 카드명이 다르면 dedupeKey 다름, 같은 카드명이면 동일', () => {
+  const mk = (name) => `[Web발신]\n현대 ${name} 승인\n이*주\n4,990원 일시불\n12/30 22:51\nNHNKCP\n누적224,735원`;
+  const a = parseSms(mk('대한항공060'), { receivedAt: REF });
+  const b = parseSms(mk('대한항공060'), { receivedAt: '2026-12-30T22:59:00+09:00' });
+  const c = parseSms(mk('M'), { receivedAt: REF });
+  assert.equal(a.tx.dedupeKey, b.tx.dedupeKey);
+  assert.notEqual(a.tx.dedupeKey, c.tx.dedupeKey);
+});
+
 // ---------- Woori Bank ----------
 
 test('woori: 출금 (월세) → expense · 체크/계좌', () => {

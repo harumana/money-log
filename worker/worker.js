@@ -92,8 +92,8 @@ function stripWebPrefix(raw) {
   return t;
 }
 
-function parseHyundai(body, text, ref) {
-  // body: text after the [현대카드] tag
+function parseHyundai(body, text, ref, cardName = null) {
+  // body: text starting at the approval/cancel kind token (승인/취소/...) after the Hyundai Card header
   if (IGNORE_RE.test(body)) {
     return { source: 'hyundai', ignored: true, reason: 'notice' };
   }
@@ -157,7 +157,8 @@ function parseHyundai(body, text, ref) {
 
   const cancelKind = kind === '취소' || kind === '해외취소' || kind === '승인취소' || kind === '부분취소';
   const txType = 'expense';
-  const dedupeBase = `hyundai|${kind}|${date} ${time}|${amount}${currency === 'KRW' ? '' : currency}|${merchant}`;
+  const cardPart = cardName ? `${cardName}|` : '';
+  const dedupeBase = `hyundai|${cardPart}${kind}|${date} ${time}|${amount}${currency === 'KRW' ? '' : currency}|${merchant}`;
   return {
     source: 'hyundai',
     ignored: false,
@@ -175,6 +176,7 @@ function parseHyundai(body, text, ref) {
       date,
       time,
       method: '현대카드',
+      cardName: cardName || null,
       installmentMonths,
       dedupeKey: hashKey(dedupeBase),
       dedupeBase,
@@ -292,6 +294,49 @@ function parseWoori(body, text, ref) {
   };
 }
 
+const HYUNDAI_KIND_ALT = '해외승인|해외취소|승인취소|부분취소|승인|취소';
+
+// Hyundai Card approval/cancel SMS headers come in several shapes:
+//   [현대카드] 승인 이*주 ...         (legacy tag + kind, no card name)
+//   현대카드 승인 이*주 ...            (legacy, no brackets)
+//   현대 대한항공060 승인\n이*주\n... (brand + card name + kind, multi-line)
+//   현대카드 제로 취소 ... / 현대 M 승인 ...
+//   현대카드M 해외승인 ...             (card name attached to the brand)
+// Returns { cardName, body } where body starts at the kind token, or null if not Hyundai.
+function matchHyundaiHeader(text) {
+  // 1) brand (+ optional 카드) + spaced card name + kind
+  const namedRe = new RegExp(`^\\[?\\s*현대(?:카드)?\\s*\\]?\\s+([^\\n\\s][^\\n]{0,29}?)\\s+(${HYUNDAI_KIND_ALT})(?=\\s|$)`);
+  const named = text.match(namedRe);
+  if (named) {
+    const kindStart = named.index + named[0].length - named[2].length;
+    return { cardName: named[1].trim() || null, body: text.slice(kindStart).trim() };
+  }
+  // 2) 현대카드<cardName> (attached, e.g. 현대카드M) + kind
+  const attachedRe = new RegExp(`^\\[?\\s*현대카드([^\\n\\s\\]]+)\\s*\\]?\\s+(${HYUNDAI_KIND_ALT})(?=\\s|$)`);
+  const attached = text.match(attachedRe);
+  if (attached) {
+    const kindStart = attached.index + attached[0].length - attached[2].length;
+    return { cardName: attached[1].trim() || null, body: text.slice(kindStart).trim() };
+  }
+  // 3) legacy tag / brand + kind directly (no card name)
+  const plainRe = new RegExp(`^\\[?\\s*현대(?:카드)?\\s*\\]?\\s+(${HYUNDAI_KIND_ALT})(?=\\s|$)`);
+  const plain = text.match(plainRe);
+  if (plain) {
+    const kindStart = plain.index + plain[0].length - plain[1].length;
+    return { cardName: null, body: text.slice(kindStart).trim() };
+  }
+  // 4) any other Hyundai Card sender text (notices / auth codes / unrecognized) → keep source 'hyundai'
+  if (/^\[?\s*현대카드/.test(text)) {
+    const m = text.match(/^\[?\s*현대카드[^\n\s\]]*[\]\s]*/);
+    return { cardName: null, body: text.slice(m[0].length).trim() };
+  }
+  if (/^\[?\s*현대\s/.test(text)) {
+    const m = text.match(/^\[?\s*현대\s+/);
+    return { cardName: null, body: text.slice(m[0].length).trim() };
+  }
+  return null;
+}
+
 // Main SMS entry point. Never throws on unknown text: returns { ignored: true }.
 export function parseSms(rawText, opts = {}) {
   const text = stripWebPrefix(rawText);
@@ -299,10 +344,9 @@ export function parseSms(rawText, opts = {}) {
   if (!text) return { source: null, ignored: true, reason: 'empty' };
 
   // Sender tag — must be at the very start (after [Web발신])
-  const hyundaiMatch = text.match(/^\[?\s*현대카드\s*\]?\s*/);
-  if (hyundaiMatch) {
-    const body = text.slice(hyundaiMatch[0].length).trim();
-    return parseHyundai(body, text, ref);
+  const hyundaiHeader = matchHyundaiHeader(text);
+  if (hyundaiHeader) {
+    return parseHyundai(hyundaiHeader.body, text, ref, hyundaiHeader.cardName);
   }
   const wooriMatch = text.match(/^\[?\s*우리(?:은행)?\s*\]?\s*/);
   if (wooriMatch) {
