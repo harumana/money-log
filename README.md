@@ -45,4 +45,4 @@
 ## 개발
 
 - 정적 사이트: `index.html` · `app.js` · `sw.js` · `manifest.json` · `icons/` · `fonts/`
-- Worker · 파서 소스와 테스트는 작업 워크스페이스의 `work-money-log/`에 있습니다.
+- SMS 파서·Webhook Worker 소스: `worker/worker.js`, 단위 테스트: `node worker/test/parser.test.mjs`
